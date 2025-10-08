@@ -4,11 +4,13 @@ import android.util.Patterns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.gopetalk_clean.data.api.LoginRequest
-import com.example.gopetalk_clean.data.api.LoginResponse
 import com.example.gopetalk_clean.data.storage.SessionManager
 import com.example.gopetalk_clean.domain.state.LoginUiState
 import com.example.gopetalk_clean.domain.usecase.LoginUseCase
 import com.example.gopetalk_clean.event.LoginUiEvent
+import com.example.gopetalk_clean.utils.AppError
+import com.example.gopetalk_clean.utils.toAppError
+import com.example.gopetalk_clean.utils.toAppResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +19,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import retrofit2.Response
 import javax.inject.Inject
+import com.example.gopetalk_clean.utils.AppError
+import com.example.gopetalk_clean.utils.AppResult
+import com.example.gopetalk_clean.utils.toAppResult
+import com.example.gopetalk_clean.utils.toAppError
+
 
 @HiltViewModel
 class LoginViewModel @Inject constructor(
@@ -24,7 +31,6 @@ class LoginViewModel @Inject constructor(
     private val sessionManager: SessionManager
 ) : ViewModel() {
 
-    // Estado de la UI (loading, success, error)
     private val _loginState = MutableStateFlow<LoginUiState>(LoginUiState.Idle)
     val loginState: StateFlow<LoginUiState> = _loginState
 
@@ -32,57 +38,53 @@ class LoginViewModel @Inject constructor(
     val uiEvent: SharedFlow<LoginUiEvent> = _uiEvent
 
     fun login(email: String, password: String) {
-
-        if (email.isBlank()) {
-            emitEvent(LoginUiEvent.ShowEmailError("El correo es obligatorio"))
+        if (!isValidEmail(email)) {
+            emitEvent(LoginUiEvent.ShowEmailError("Email inválido"))
             return
         }
-        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-            emitEvent(LoginUiEvent.ShowEmailError("Correo inválido"))
-            return
-        } else {
-            emitEvent(LoginUiEvent.ShowEmailError(null))
-        }
-
         if (password.isBlank()) {
             emitEvent(LoginUiEvent.ShowPasswordError("La contraseña es obligatoria"))
             return
-        } else {
-            emitEvent(LoginUiEvent.ShowPasswordError(null))
         }
 
         viewModelScope.launch {
             _loginState.value = LoginUiState.Loading
             try {
-                val response: Response<LoginResponse> =
+                val response: Response<com.example.gopetalk_clean.data.api.LoginResponse> =
                     loginUseCase(LoginRequest(email, password))
 
-                if (response.isSuccessful && response.body() != null) {
-                    val body = response.body()!!
+                when (val result = response.toAppResult()) {
+                    is com.example.gopetalk_clean.utils.AppResult.Success -> {
+                        val body = result.data
+                        // Persistir sesión
+                        sessionManager.saveAccessToken(body.token)
+                        sessionManager.saveUserId(body.user_id.toString())
 
-                    sessionManager.saveAccessToken(body.token)
-                    sessionManager.saveUserId(body.user_id)
-                    sessionManager.saveUserName(body.first_name)
-                    sessionManager.saveUserLastName(body.last_name)
-                    sessionManager.saveUserEmail(body.email)
-
-                    _loginState.value = LoginUiState.Success(body)
-
-                    emitEvent(LoginUiEvent.ShowMessage("Bienvenido ${body.first_name}"))
-                    emitEvent(LoginUiEvent.NavigateToMain)
-                } else {
-                    val message = when (response.code()) {
-                        401 -> "Usuario o contraseña incorrectos"
-                        404 -> "Usuario no encontrado"
-                        else -> "Error desconocido (${response.code()})"
+                        _loginState.value = LoginUiState.Success(body)
+                        emitEvent(LoginUiEvent.ShowMessage("Bienvenido ${body.first_name}"))
+                        emitEvent(LoginUiEvent.NavigateToMain)
                     }
-                    _loginState.value = LoginUiState.Error(message)
-                    emitEvent(LoginUiEvent.ShowMessage(message))
+                    is com.example.gopetalk_clean.utils.AppResult.Error -> {
+                        val msg = when (val err = result.cause) {
+                            AppError.Unauthorized -> "Usuario o contraseña incorrectos"
+                            is AppError.Server -> "Error del servidor (${err.code})"
+                            AppError.Network -> "Sin conexión"
+                            is AppError.Unknown -> err.t.message ?: "Error desconocido"
+                        }
+                        _loginState.value = LoginUiState.Error(msg)
+                        emitEvent(LoginUiEvent.ShowMessage(msg))
+                    }
                 }
-            } catch (e: Exception) {
-                val errorMsg = e.message ?: "Error de conexión"
-                _loginState.value = LoginUiState.Error(errorMsg)
-                emitEvent(LoginUiEvent.ShowMessage(errorMsg))
+            } catch (t: Throwable) {
+                val e = t.toAppError()
+                val msg = when (e) {
+                    AppError.Network -> "Sin conexión"
+                    is AppError.Unknown -> e.t.message ?: "Error desconocido"
+                    is AppError.Server -> "Error del servidor (${e.code})"
+                    AppError.Unauthorized -> "Usuario o contraseña incorrectos"
+                }
+                _loginState.value = LoginUiState.Error(msg)
+                emitEvent(LoginUiEvent.ShowMessage(msg))
             }
         }
     }
@@ -92,8 +94,9 @@ class LoginViewModel @Inject constructor(
     }
 
     private fun emitEvent(event: LoginUiEvent) {
-        viewModelScope.launch {
-            _uiEvent.emit(event)
-        }
+        viewModelScope.launch { _uiEvent.emit(event) }
     }
+
+    private fun isValidEmail(email: String): Boolean =
+        email.isNotBlank() && Patterns.EMAIL_ADDRESS.matcher(email).matches()
 }

@@ -19,23 +19,34 @@ class ListChannelsViewModel @Inject constructor(
     private val getChannelUsersUseCase: GetChannelUsersUseCase
 ) : ViewModel() {
 
-    private val _channels = MutableLiveData<List<String>>()
+    private val _channelState = MutableStateFlow(ChannelUiState())
+    val channelState: StateFlow<ChannelUiState> = _channelState
 
-    private val _channelUsers = MutableLiveData<List<String>>()
+    private val _channelUsers = MutableLiveData<List<String>>(emptyList())
+    val channelUsers: LiveData<List<String>> = _channelUsers
+
     private val _currentChannel = MutableLiveData<String>()
-    val currentChannel: LiveData<String> get() = _currentChannel
-    private val _uiState = MutableStateFlow(ChannelUiState())
-    val uiState: StateFlow<ChannelUiState> = _uiState
+    val currentChannel: LiveData<String> = _currentChannel
 
     fun loadChannels() {
         viewModelScope.launch {
-            _channels.value = getChannelsUseCase()
+            _channelState.value = _channelState.value.copy(isLoading = true, errorMessage = null)
+            try {
+                val channels = getChannelsUseCase()
+                _channelState.value = ChannelUiState(isLoading = false, channels = channels, errorMessage = null)
+            } catch (t: Throwable) {
+                _channelState.value = ChannelUiState(isLoading = false, channels = emptyList(), errorMessage = t.message ?: "Error cargando canales")
+            }
         }
     }
 
     fun loadChannelUsers(canal: String) {
         viewModelScope.launch {
-            _channelUsers.value = getChannelUsersUseCase(canal)
+            try {
+                _channelUsers.value = getChannelUsersUseCase(canal)
+            } catch (_: Throwable) {
+                _channelUsers.value = emptyList()
+            }
         }
     }
 
@@ -43,6 +54,4 @@ class ListChannelsViewModel @Inject constructor(
         _currentChannel.value = canal
         loadChannelUsers(canal)
     }
-
 }
-
